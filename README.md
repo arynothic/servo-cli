@@ -38,6 +38,8 @@ crates rebuild in seconds.
 Run tests with `cargo test --release --workspace`. Testing one crate with `-p` can select
 different Servo features and recompile Servo for a few minutes.
 
+Format with `cargo fmt`, never `cargo fmt --all`: that rewrites the Servo checkout too.
+
 Linux needs `clang`, `cmake`, `python3`, `pkg-config`, `m4`, fontconfig and FreeType to
 build, and Mesa's EGL (`libEGL`, `llvmpipe`) to run. No display server is needed.
 

@@ -14,6 +14,7 @@ servo = { path = "base-servo/servo/components/servo", default-features = false }
 crossbeam-channel = "0.5"
 dpi = "0.1"
 euclid = "0.22"
+gleam = "0.15"
 log = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

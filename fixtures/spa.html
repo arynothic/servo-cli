@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Loading</title></head>
+<body><div id="app"></div><script>
+const pages = { "/one": ["Page one", "First body"], "/two": ["Page two", "Second body"] };
+function render(path) {
+  const [t, b] = pages[path]; document.title = t;
+  document.getElementById("app").innerHTML =
+    `<main><h1>${t}</h1><p>${b}</p><a href="/two" id="next">next</a><pre><code class="language-js">let x = 1;\n  let y = 2;</code></pre></main>`;
+}
+// Rendered well after the load event, as hydrating doc sites do.
+addEventListener("load", () => setTimeout(() => render("/one"), 400));
+addEventListener("click", e => { if (e.target.id === "next") { e.preventDefault(); history.pushState({}, "", "/two"); setTimeout(() => render("/two"), 200); } });
+</script></body></html>

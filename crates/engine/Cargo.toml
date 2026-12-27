@@ -21,3 +21,6 @@ serde.workspace = true
 serde_json.workspace = true
 servo = { workspace = true, features = ["aws-lc-rs", "baked-in-resources"] }
 url.workspace = true
+
+[dev-dependencies]
+gleam.workspace = true

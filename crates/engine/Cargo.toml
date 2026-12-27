@@ -12,9 +12,12 @@ js_jit = ["servo/js_jit"]
 bundled = ["servo/bundled"]
 
 [dependencies]
+content-security-policy.workspace = true
+doc-model.workspace = true
 crossbeam-channel.workspace = true
 dpi.workspace = true
 euclid.workspace = true
+gleam.workspace = true
 log.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs"] }
 serde.workspace = true
@@ -22,5 +25,5 @@ serde_json.workspace = true
 servo = { workspace = true, features = ["aws-lc-rs", "baked-in-resources"] }
 url.workspace = true
 
-[dev-dependencies]
-gleam.workspace = true
+
+

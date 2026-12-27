@@ -4,7 +4,7 @@ A terminal documentation browser powered by the real [Servo](https://servo.org) 
 Pages run their JavaScript and CSS layout as in any browser; you read them as crisp,
 reflowed terminal text.
 
-> **Status:** Phase 0 (feasibility) is done. The reader is under construction.
+> **Status:** `sdoc --dump` works on real documentation sites. The interactive reader is next.
 > The full brief is in [PROMPT.md](PROMPT.md).
 
 ## Layout
@@ -33,5 +33,7 @@ build, and Mesa's EGL (`libEGL`, `llvmpipe`) to run. No display server is needed
 
 ## Docs
 
+- [docs/usage.md](docs/usage.md): commands and options
 - [docs/phase-0.md](docs/phase-0.md): feasibility results and baseline numbers
+- [docs/phase-1.md](docs/phase-1.md): extraction, live-site results, tests
 - [docs/architecture.md](docs/architecture.md): how the pieces fit and why

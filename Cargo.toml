@@ -11,7 +11,10 @@ publish = false
 
 [workspace.dependencies]
 servo = { path = "base-servo/servo/components/servo", default-features = false }
+content-security-policy = "0.9"
 crossbeam-channel = "0.5"
+doc-model = { path = "crates/doc-model" }
+engine = { path = "crates/engine", default-features = false }
 dpi = "0.1"
 euclid = "0.22"
 gleam = "0.15"

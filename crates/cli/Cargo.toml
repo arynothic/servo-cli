@@ -1,0 +1,28 @@
+[package]
+name = "sdoc"
+description = "Terminal documentation browser powered by Servo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["js_jit"]
+## Compile JavaScript to machine code. Faster pages, larger binary.
+js_jit = ["engine/js_jit"]
+## Use Servo's bundled FreeType instead of the system one.
+bundled = ["engine/bundled"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel.workspace = true
+crossterm = "0.29"
+dirs = "6"
+doc-model.workspace = true
+engine.workspace = true
+env_logger = { version = "0.11", default-features = false }
+log.workspace = true
+percent-encoding = "2"
+serde.workspace = true
+toml = "0.9"
+url.workspace = true

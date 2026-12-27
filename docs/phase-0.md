@@ -24,6 +24,20 @@ Everything the design depends on works, with no change to Servo.
 libglvnd's `libEGL` plus one vendor library. Mesa (`50_mesa.json` with llvmpipe) is enough
 and needs no GPU or display server.
 
+## JavaScript JIT
+
+Three runs each, median, never painting:
+
+| | With JIT | Without |
+| --- | --- | --- |
+| Stripped spike binary | 114.1 MB | 108.7 MB |
+| Compute-heavy script | 119 ms | 1995 ms |
+| react.dev load, RSS | 752 ms, 260 MB | 1460 ms, 242 MB |
+| VitePress load, RSS | 687 ms, 191 MB | 551 ms, 181 MB |
+
+The JIT stays on: 5 % more binary and 10 to 18 MB of memory for scripts that run up to 17
+times faster. Load times include the network, so the VitePress difference is noise-sized.
+
 ## Extraction: JavaScript or AccessKit
 
 | Page | `evaluate_javascript` | AccessKit |

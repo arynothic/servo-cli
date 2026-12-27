@@ -1,8 +1,11 @@
 # Usage
 
 ```sh
-sdoc [OPTIONS] TARGET
+sdoc [OPTIONS] [TARGET]
 ```
+
+On a terminal this opens the reader. When output is piped, or `TERM=dumb`, it prints the
+page instead.
 
 ## Targets
 
@@ -21,6 +24,58 @@ Built-in aliases: `rs`, `crate`, `mdn`, `py`, `go`, `node`, `npm`, `man`. Add yo
 [aliases]
 api = "http://localhost:4000/docs/{}"
 ```
+
+## Reading
+
+Press `?` (or `F1`) for every key. Two presets are built in:
+
+| | `vim` (default) | `standard` |
+| --- | --- | --- |
+| Scroll | `j` `k`, `Ctrl-d` `Ctrl-u`, `gg` `G` | Arrows, `Shift-Down` `Shift-Up`, `Home` `End` |
+| Next, previous heading | `]` `[` | `Alt-Down` `Alt-Up` |
+| Pick a link by letter | `f`, or `F` for a new tab | `Ctrl-g`, or `Ctrl-n` for a new tab |
+| Back, forward | `H` `L` | `Alt-Left` `Alt-Right` |
+| Find in page | `/` then `n` `N` | `Ctrl-f` |
+| Command line | `:` | `Ctrl-p` |
+| Quit | `q` | `Ctrl-q` |
+
+Arrows, Page Up and Down, Space, Tab, Enter and the mouse work in both. Choose with
+`--keys standard`, with `keymap` in the config file, or while reading with `:keys standard`.
+
+**Contents** lists the page's headings and the site's navigation; type to filter.
+**Copy code** copies the block in view exactly as written, or asks which one.
+**Search this site** uses the site's own search box and lists the results.
+
+| Command | Effect |
+| --- | --- |
+| `:open ADDRESS`, `:tabnew ADDRESS` | Open an address or alias |
+| `:keys vim`, `:keys standard` | Switch presets |
+| `:dump md`, `:dump text`, `:dump json` | Save the page in the current directory. Never replaces a file. |
+| `:offline` | Show saved pages only, or go back online |
+| `:cache clear` | Delete saved pages |
+| `:quit` | Quit |
+
+Any action name also works as a command, such as `:toggle-raw`.
+
+To select text with the terminal, turn the mouse off with `m` (vim), `F2` (standard) or `:toggle-mouse`.
+`--no-color` or `NO_COLOR=1` uses bold and underline only.
+
+## Configuration
+
+`~/.config/sdoc/config.toml`, all optional:
+
+```toml
+keymap = "standard"
+max_width = 90        # longest line of text; default 100
+mouse = false
+ascii = true
+
+[keys]                # changes to the preset
+"ctrl-j" = "next-heading"
+"gb" = "bookmarks"
+```
+
+Key names: `a`, `G`, `ctrl-d`, `alt-left`, `f5`, `space`, `pageup`, or a sequence like `gb`.
 
 ## Printing a page
 

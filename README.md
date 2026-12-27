@@ -4,8 +4,15 @@ A terminal documentation browser powered by the real [Servo](https://servo.org) 
 Pages run their JavaScript and CSS layout as in any browser; you read them as crisp,
 reflowed terminal text.
 
-> **Status:** `sdoc --dump` works on real documentation sites. The interactive reader is next.
-> The full brief is in [PROMPT.md](PROMPT.md).
+```sh
+sdoc docs.rs/serde        # read it
+sdoc rs:Vec               # by alias
+sdoc --keys standard      # arrows and Ctrl shortcuts instead of vim keys
+sdoc --dump mdn:fetch     # print it
+```
+
+> **Status:** the reader and `--dump` work on real documentation sites. Images and pixel
+> mode are next. The full brief is in [PROMPT.md](PROMPT.md).
 
 ## Layout
 
@@ -28,6 +35,9 @@ cargo build --release
 The first build compiles Servo (about 4 minutes on 12 jobs). After that, changes to our
 crates rebuild in seconds.
 
+Run tests with `cargo test --release --workspace`. Testing one crate with `-p` can select
+different Servo features and recompile Servo for a few minutes.
+
 Linux needs `clang`, `cmake`, `python3`, `pkg-config`, `m4`, fontconfig and FreeType to
 build, and Mesa's EGL (`libEGL`, `llvmpipe`) to run. No display server is needed.
 
@@ -36,4 +46,5 @@ build, and Mesa's EGL (`libEGL`, `llvmpipe`) to run. No display server is needed
 - [docs/usage.md](docs/usage.md): commands and options
 - [docs/phase-0.md](docs/phase-0.md): feasibility results and baseline numbers
 - [docs/phase-1.md](docs/phase-1.md): extraction, live-site results, tests
+- [docs/phase-2.md](docs/phase-2.md): the reader, live-site results, known limits
 - [docs/architecture.md](docs/architecture.md): how the pieces fit and why

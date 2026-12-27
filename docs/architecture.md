@@ -34,6 +34,20 @@ document snapshots, and network access is blocked separately.
 **Pages are read after they settle, not at `load`.** SPA content can arrive later: in
 `fixtures/spa.html` the load event fires with no headings in the document.
 
+**The reader starts Servo only when it needs the network.** A saved page is shown at once
+and replaced when the live one is ready. Fully offline, Servo never starts: reading a saved
+MDN page takes 21 MB and 2 threads.
+
+**The reader sleeps.** Its loop waits on terminal input, engine events and an optional
+timer. The timer exists only while a page loads, a message shows, or `g` waits for a
+second key.
+
+**Pages cannot steer the reader.** A web page's links open only `http` and `https`; `file:`
+and other schemes are refused.
+
+**History needs its own signal.** Servo can bring a page back from memory without any load
+event, and single-page sites change address without loading, so both trigger a new reading.
+
 ## Security trade-off: single process
 
 Servo runs in one process with no sandbox. This saves memory and startup time, and suits

@@ -13,17 +13,26 @@ publish = false
 servo = { path = "base-servo/servo/components/servo", default-features = false }
 content-security-policy = "0.9"
 crossbeam-channel = "0.5"
+crossterm = "0.29"
 doc-model = { path = "crates/doc-model" }
 engine = { path = "crates/engine", default-features = false }
 dpi = "0.1"
 euclid = "0.22"
 gleam = "0.15"
 log = "0.4"
+percent-encoding = "2"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tui = { path = "crates/tui" }
 url = "2.5"
 
 [profile.release]
 debug = false
 strip = "debuginfo"
+
+# Our own arithmetic is about screen sizes: a wrong row number should fail loudly in tests.
+[profile.release.package.tui]
+overflow-checks = true
+[profile.release.package.doc-model]
+overflow-checks = true

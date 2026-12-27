@@ -1,0 +1,7 @@
+# Mirrors the parts of base-servo/servo/.cargo/config.toml needed to build Servo
+# as a path dependency (cargo only reads config from the directory it runs in).
+[env]
+RUSTC_BOOTSTRAP = "crown,script,script_webcrypto,script_webgpu,script_bindings,style_tests,mozjs,mozjs_sys"
+SERVO_STYLE_THREAD_STACK_SIZE_KB = "8192"
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"
+MACOSX_DEPLOYMENT_TARGET = "13.0"

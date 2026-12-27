@@ -1,0 +1,4 @@
+/target
+/target-*
+# Upstream Servo checkout: has its own git history and is never modified here.
+/base-servo

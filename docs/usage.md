@@ -82,6 +82,18 @@ color terminal but is coarse.
 In tmux, Sixel terminals need tmux 3.4 or newer built with Sixel. Kitty and Ghostty need
 `set -g allow-passthrough on`.
 
+## Colors
+
+sdoc asks the terminal for its background color and picks readable colors. Sites that have
+a dark design use it when the terminal is dark. Set `--theme dark` or `--theme light` if
+the terminal does not answer.
+
+## If something does not work
+
+`sdoc --doctor` checks the renderer, terminal, picture support, clipboard, fonts, config
+and directories, and says how to fix what it can. It exits with an error if something
+sdoc needs is missing.
+
 ## Configuration
 
 `~/.config/sdoc/config.toml`, all optional:
@@ -92,6 +104,7 @@ max_width = 90        # longest line of text; default 100
 mouse = false
 mode = "hybrid"       # or "reader", "pixel"
 images = "auto"       # as for --images
+theme = "auto"        # or "dark", "light"
 ascii = true
 
 [keys]                # changes to the preset

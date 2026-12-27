@@ -7602,6 +7602,7 @@ dependencies = [
  "libc",
  "log",
  "percent-encoding",
+ "png",
  "ratatui",
  "unicode-segmentation",
  "url",

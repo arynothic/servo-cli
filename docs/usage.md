@@ -60,6 +60,28 @@ Any action name also works as a command, such as `:toggle-raw`.
 To select text with the terminal, turn the mouse off with `m` (vim), `F2` (standard) or `:toggle-mouse`.
 `--no-color` or `NO_COLOR=1` uses bold and underline only.
 
+## Pictures and pixel mode
+
+| Mode | Shows |
+| --- | --- |
+| `reader` | Text only. Pictures are not downloaded. |
+| `hybrid` | The same text, with pictures and diagrams in place |
+| `pixel` | The page as the site draws it |
+
+`hybrid` is the default where the terminal shows real pictures: Kitty, Ghostty, iTerm2, and
+any terminal with Sixel. Elsewhere the default is `reader`. Choose with `--mode`, `mode` in
+the config file, or `:mode`.
+
+Press `p` (vim) or `F8` (standard) to switch pixel mode on and off. It opens at the section
+you were reading. The mouse works on the page, and scrolling keys scroll it. To type into
+the page press `i` or `F7`; Esc stops. Keys that work on text, such as find, return to text.
+
+`--images kitty|sixel|iterm2|halfblocks|off` overrides detection. `halfblocks` works in any
+color terminal but is coarse.
+
+In tmux, Sixel terminals need tmux 3.4 or newer built with Sixel. Kitty and Ghostty need
+`set -g allow-passthrough on`.
+
 ## Configuration
 
 `~/.config/sdoc/config.toml`, all optional:
@@ -68,6 +90,8 @@ To select text with the terminal, turn the mouse off with `m` (vim), `F2` (stand
 keymap = "standard"
 max_width = 90        # longest line of text; default 100
 mouse = false
+mode = "hybrid"       # or "reader", "pixel"
+images = "auto"       # as for --images
 ascii = true
 
 [keys]                # changes to the preset

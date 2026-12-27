@@ -74,6 +74,14 @@ struct Args {
     /// Key bindings: vim or standard
     #[arg(long, value_name = "PRESET")]
     keys: Option<Preset>,
+
+    /// reader (text), hybrid (text with pictures) or pixel (the drawn page)
+    #[arg(long)]
+    mode: Option<tui::ViewMode>,
+
+    /// auto, kitty, sixel, iterm2, halfblocks or off
+    #[arg(long, value_name = "PROTOCOL")]
+    images: Option<tui::Images>,
 }
 
 /// HTML from stdin, kept in a file while Servo reads it.
@@ -162,7 +170,18 @@ fn run(args: Args) -> Result<(), String> {
     };
     let overrides = config.keys.iter().map(|(key, action)| (key.as_str(), action.as_str()));
     let keymap = Keymap::new(preset, overrides).map_err(|e| format!("config.toml, [keys]: {e}"))?;
+    let mode = match (args.mode, &config.mode) {
+        (None, Some(name)) => Some(name.parse()?),
+        (mode, _) => mode,
+    };
+    let images = match (args.images, &config.images) {
+        (Some(images), _) => images,
+        (None, Some(name)) => name.parse()?,
+        (None, None) => tui::Images::default(),
+    };
     let settings = tui::Settings {
+        mode,
+        images,
         engine: Options { early_documents: true, ..options },
         start: url,
         theme: tui::Theme { color: !(args.no_color || env_flag("NO_COLOR")), light: false },

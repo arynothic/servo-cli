@@ -27,6 +27,19 @@ instead of vanishing: documentation about escape codes stays readable.
 does not guarantee a software renderer: with NVIDIA's EGL installed it returns the GPU.
 Mesa starts about three times faster and does not wake a discrete GPU to read text.
 
+**Pictures are off until a mode needs them.** Servo treats inline SVG as an image, so
+`reader` mode shows neither, and uses about half the memory of `hybrid`.
+
+**Servo takes screenshots only while painting.** Captures therefore paint, but only while
+one is pending. Pictures are captured when they come within a screen of the view.
+
+**Kitty pictures are text cells.** They use Unicode placeholders, so scrolling and menus
+need no special care, and tmux handles them. Sixel and iTerm2 pictures sit on top of the
+text: the reader tracks them, erases them, and hides them under menus.
+
+**In tmux, Sixel pictures come one frame after their text.** tmux paints cells erased in an
+update after the pictures of the same update, which cut them off.
+
 **Offline mode is ours, not Servo's.** `NetworkManager::set_online_state(false)` changes
 only `navigator.onLine`; requests still go out. Offline reading therefore uses saved
 document snapshots, and network access is blocked separately.

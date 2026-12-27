@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, never, select};
 use doc_model::model::{ElementId, NavLink};
 use doc_model::{Document, SafeText};
 use dpi::PhysicalSize;
-use euclid::{Box2D, Point2D};
+use euclid::{Box2D, Point2D, Scale};
 use serde::Deserialize;
 use servo::user_contents::UserStyleSheet;
 use servo::{
@@ -120,7 +120,7 @@ struct Delegate {
     notices: Notices,
     token: Rc<str>,
     javascript: bool,
-    load_images: bool,
+    load_images: Rc<Cell<bool>>,
 }
 
 impl Delegate {
@@ -159,7 +159,7 @@ impl WebViewDelegate for Delegate {
         let blocked = match load.request().destination {
             // Never visible or audible here.
             Destination::Font | Destination::Audio | Destination::Video | Destination::Track => true,
-            Destination::Image => !self.load_images,
+            Destination::Image => !self.load_images.get(),
             Destination::Script => !self.javascript,
             _ => false,
         };
@@ -238,6 +238,7 @@ struct Main {
     notices: Notices,
     events: Sender<Event>,
     active: Option<TabId>,
+    load_images: Rc<Cell<bool>>,
     last_frame: Instant,
     closed: Cell<bool>,
 }
@@ -285,6 +286,7 @@ pub fn run(options: Options, commands: Receiver<Command>, events: Sender<Event>)
     let calm_url = Url::parse("about:sdoc-style").expect("constant URL");
     content.add_stylesheet(Rc::new(UserStyleSheet::new(calm.into(), calm_url)));
 
+    let load_images = Rc::new(Cell::new(options.load_images));
     let mut main = Main {
         tabs: BTreeMap::new(),
         content,
@@ -295,6 +297,7 @@ pub fn run(options: Options, commands: Receiver<Command>, events: Sender<Event>)
         notices: Default::default(),
         events,
         active: None,
+        load_images,
         last_frame: Instant::now(),
         closed: Cell::new(false),
     };
@@ -356,7 +359,7 @@ impl Main {
             if let Some(search) = tab.search.as_ref().filter(|s| !s.waiting) {
                 deadlines.push(search.next);
             }
-            if tab.frame_due && tab.painting && self.active == Some(*id) {
+            if tab.wants_paint() && self.active == Some(*id) {
                 deadlines.push(self.last_frame + FRAME_INTERVAL);
             }
             if let Some((_, started)) = tab.capturing {
@@ -424,6 +427,15 @@ impl Main {
                 self.next_capture(tab);
             },
             Command::SetPainting { tab, on } => self.with(tab, |t| (t.painting, t.frame_due) = (on, on)),
+            Command::SetLoadImages(on) => self.load_images.set(on),
+            Command::ScrollTo { tab, id } => self.with(tab, |t| {
+                let id = serde_json::to_string(&id).expect("strings serialize");
+                let script = format!(
+                    "(() => {{ const e = document.getElementById({id}); \
+                     if (e) e.scrollIntoView({{ behavior: 'instant' }}); else scrollTo(0, 0); }})()"
+                );
+                t.webview.evaluate_javascript(script, |_| {});
+            }),
             Command::Resize { width, height } => {
                 let size = PhysicalSize::new(width.max(1), height.max(1));
                 self.options.viewport = (size.width, size.height);
@@ -499,13 +511,14 @@ impl Main {
             notices: self.notices.clone(),
             token: self.token.clone(),
             javascript: self.options.javascript,
-            load_images: self.options.load_images,
+            load_images: self.load_images.clone(),
         });
         let webview = WebViewBuilder::new(&self.servo, self.context.clone())
             .delegate(delegate)
             .user_content_manager(self.content.clone())
             .url(url)
             .build();
+        webview.set_hidpi_scale_factor(Scale::new(self.options.scale));
         webview.notify_theme_change(if self.options.dark { Theme::Dark } else { Theme::Light });
         let tab = Tab {
             webview,
@@ -755,12 +768,18 @@ impl Main {
         if tab.capturing.is_some() {
             return;
         }
-        let Some(el) = tab.captures.pop_front() else { return };
+        let Some(el) = tab.captures.pop_front() else {
+            // Put the page back where it was before the first capture.
+            let script = "if (window.__sdocScroll) { const [left, top] = window.__sdocScroll; \
+                          delete window.__sdocScroll; scrollTo({ left, top, behavior: 'instant' }); }";
+            tab.webview.evaluate_javascript(script, |_| {});
+            return;
+        };
         tab.capturing = Some((el, Instant::now()));
         // Screenshots cover the viewport only, so bring the element into it.
         let script = format!(
             "(() => {{ const e = (window.__sdocElements || [])[{el}]; if (!e || !e.isConnected) return null; \
-             e.scrollIntoView({{ block: 'center', behavior: 'instant' }}); const r = e.getBoundingClientRect(); \
+             window.__sdocScroll ??= [scrollX, scrollY]; e.scrollIntoView({{ block: 'center', behavior: 'instant' }}); const r = e.getBoundingClientRect(); \
              const x = Math.max(0, r.left), y = Math.max(0, r.top); \
              return [x, y, Math.min(innerWidth, r.right), Math.min(innerHeight, r.bottom)]; }})()"
         );
@@ -785,7 +804,9 @@ impl Main {
         let done = move |picture| notices.borrow_mut().push_back((id, Notice::Captured { el, picture }));
         match rect {
             Some([left, top, right, bottom]) if right - left >= 1.0 && bottom - top >= 1.0 => {
-                let area = Box2D::new(Point2D::new(left, top), Point2D::new(right, bottom));
+                // Servo cuts fractions off, which would include a line from outside the element.
+                let corner = Point2D::new(left.round(), top.round());
+                let area = Box2D::new(corner, corner + Point2D::new(right - left, bottom - top).round().to_vector());
                 tab.webview
                     .take_screenshot(Some(WebViewRect::Page(area)), move |result| done(result.ok().map(picture)));
             },
@@ -860,12 +881,18 @@ impl Main {
             return;
         }
         let Some(tab) = self.tabs.get_mut(&id) else { return };
-        if !(tab.painting && tab.frame_due) {
+        if !tab.wants_paint() {
             return;
         }
         tab.frame_due = false;
         self.last_frame = now;
+        let painting = tab.painting;
+        // Servo takes requested screenshots while it paints.
         tab.webview.paint();
+        if !painting {
+            self.context.present();
+            return;
+        }
         let size = self.context.size();
         let whole = DeviceIntRect::from_size(euclid::Size2D::new(size.width as i32, size.height as i32));
         let image = self.context.read_to_image(whole);
@@ -877,6 +904,10 @@ impl Main {
 }
 
 impl Tab {
+    fn wants_paint(&self) -> bool {
+        self.frame_due && (self.painting || self.capturing.is_some())
+    }
+
     /// Read the page again once it is quiet, without a new load.
     fn settle_again(&mut self, wait: Duration) {
         self.begin_load();

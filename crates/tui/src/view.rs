@@ -9,7 +9,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{App, HintUse, Mode, Picker, PromptKind, Tab};
+use crate::app::{App, Capture, HintUse, Mode, Picker, PromptKind, Tab};
+use crate::graphics::Protocol;
 use crate::input::Input;
 use crate::keymap::Action;
 use crate::theme::Theme;
@@ -28,8 +29,10 @@ pub fn draw<W: Write>(app: &mut App<W>, buf: &mut Buffer) -> Option<Position> {
         tab_strip(app, buf, Rect { height: 1, ..area });
         top = 1;
     }
+    app.painter.begin();
     let page = Rect { x: 0, y: top, width: area.width, height: area.height.saturating_sub(top + 1) };
     draw_page(app, buf, page);
+    draw_pictures(app, buf, page);
     let status = Rect { x: 0, y: area.height - 1, width: area.width, height: 1 };
     let mut cursor = status_bar(app, buf, status);
 
@@ -90,6 +93,9 @@ fn tab_strip<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) {
 fn draw_page<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) {
     let tab = app.tab();
     let (margin, _) = app.columns();
+    if app.pixels() {
+        return;
+    }
     if tab.document.is_none() {
         if tab.url.is_none() {
             welcome(app, buf, area);
@@ -124,6 +130,45 @@ fn draw_page<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) {
             if y < area.bottom() {
                 put(buf, area.x + margin + column as u16, y, area.right(), &rest.to_uppercase(), app.theme.hint());
             }
+        }
+    }
+}
+
+fn draw_pictures<W: Write>(app: &mut App<W>, buf: &mut Buffer, area: Rect) {
+    // These would be painted on top of a menu.
+    let over_text = matches!(app.painter.graphics.protocol, Some(Protocol::Sixel | Protocol::Iterm2));
+    if over_text && matches!(app.mode, Mode::Picker(_) | Mode::Help { .. }) {
+        return;
+    }
+    let tab = &app.tabs[app.active];
+    if app.pixels() {
+        if let Some(frame) = tab.frame.clone() {
+            app.painter.place(&frame, 0, area, buf);
+        }
+        return;
+    }
+    let (margin, width) = app.columns();
+    let bottom = tab.scroll + usize::from(area.height);
+    for slot in tab.layout.images.iter().filter(|s| s.line < bottom && s.line + s.rows > tab.scroll) {
+        let first = tab.scroll.saturating_sub(slot.line);
+        let x = area.x + margin + slot.column as u16;
+        let y = area.y + (slot.line + first - tab.scroll) as u16;
+        let place = Rect {
+            x,
+            y,
+            width: (slot.columns as u16).min((area.x + margin + width).saturating_sub(x)),
+            height: area.bottom().saturating_sub(y),
+        };
+        match slot.image.el.and_then(|el| tab.pictures.get(&el)) {
+            Some(Capture::Ready(canvas)) => app.painter.place(canvas, first as u16, place, buf),
+            // Captures take a moment; a label would only flicker.
+            Some(Capture::Asked) => {},
+            _ => {
+                let alt = slot.image.alt.trim();
+                let text = if alt.is_empty() { "[image]".to_owned() } else { format!("[image: {alt}]") };
+                let text = fit(&text, usize::from((area.x + margin + width).saturating_sub(x)), app.ascii);
+                put(buf, x, y, area.right(), &text, app.theme.muted());
+            },
         }
     }
 }
@@ -244,7 +289,7 @@ fn status_bar<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) -> Option<Po
         Some(last) if tab.scroll >= last => "End".to_owned(),
         Some(last) => format!("{}%", tab.scroll * 100 / last),
     };
-    let mut right = vec![position];
+    let mut right = vec![if app.pixels() { "pixels".to_owned() } else { position }];
     if let Some(find) = tab.find.as_ref().filter(|f| !f.matches.is_empty()) {
         right.push(format!("{}/{}", find.current + 1, find.matches.len()));
     }
@@ -292,6 +337,8 @@ fn status_bar<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) -> Option<Po
             HintUse::Follow => "Go to which link?",
         };
         put(buf, x, area.y, edge, &fit(text, left, app.ascii), bar);
+    } else if matches!(app.mode, Mode::Interact) {
+        put(buf, x, area.y, edge, &fit("Keys go to the page. Esc stops.", left, app.ascii), bar);
     } else if let Some(toast) = &app.toast {
         let style = if toast.error { bar.add_modifier(Modifier::BOLD) } else { bar };
         put(buf, x, area.y, edge, &fit(&toast.text, left, app.ascii), style);
@@ -392,6 +439,7 @@ fn draw_help<W: Write>(app: &mut App<W>, buf: &mut Buffer, area: Rect) {
         (":open ADDRESS", "Open an address or alias"),
         (":keys vim|standard", "Switch key bindings"),
         (":dump md|text|json", "Save this page in the current directory"),
+        (":mode reader|hybrid|pixel", "Text, text with pictures, or the drawn page"),
         (":offline", "Saved pages only, or back online"),
         (":cache clear", "Delete saved pages"),
     ] {

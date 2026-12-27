@@ -147,3 +147,13 @@ fn json_round_trips_without_live_element_handles() {
     let again = Document::from_json(&json).unwrap();
     assert_eq!(again.to_markdown(), sample().to_markdown());
 }
+
+#[test]
+fn a_picture_is_set_apart_from_what_follows() {
+    let json = r#"{"blocks":[{"type":"image","alt":"a","width":100,"height":40,"el":1},
+        {"type":"paragraph","content":[{"type":"text","text":"after"}]}]}"#;
+    let images = Some(ImageSpace { cell_width: 10.0, cell_height: 20.0, max_rows: 30 });
+    let layout = layout(&Document::from_json(json).unwrap(), &LayoutOptions { images, ..Default::default() });
+    let rows: Vec<String> = layout.lines.iter().map(|l| l.text()).collect();
+    assert_eq!(rows, ["", "", "", "after"]);
+}

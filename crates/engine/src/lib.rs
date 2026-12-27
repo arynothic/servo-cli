@@ -31,6 +31,8 @@ pub struct Options {
     pub wasm: bool,
     /// Fetch pictures. Text-only reading skips them.
     pub load_images: bool,
+    /// Device pixels per CSS pixel.
+    pub scale: f32,
     pub dark: bool,
     pub js_heap_limit_mb: Option<u32>,
     pub http_cache_mb: u32,
@@ -48,6 +50,7 @@ impl Default for Options {
             javascript: true,
             wasm: false,
             load_images: false,
+            scale: 1.0,
             dark: false,
             js_heap_limit_mb: None,
             http_cache_mb: 100,
@@ -134,6 +137,14 @@ pub enum Command {
         tab: TabId,
         on: bool,
     },
+    /// Whether later loads fetch and decode images. SVG and canvas count as images.
+    SetLoadImages(bool),
+    /// Scroll the page itself to the element with this id, or to the top.
+    ScrollTo {
+        tab: TabId,
+        id: String,
+    },
+    /// Size of the painted area, in device pixels.
     Resize {
         width: u32,
         height: u32,

@@ -11,8 +11,8 @@ sdoc --keys standard      # arrows and Ctrl shortcuts instead of vim keys
 sdoc --dump mdn:fetch     # print it
 ```
 
-> **Status:** the reader and `--dump` work on real documentation sites. Images and pixel
-> mode are next. The full brief is in [PROMPT.md](PROMPT.md).
+> **Status:** the reader, inline pictures, pixel mode and `--dump` work on real
+> documentation sites. Polish and `--doctor` are next. The full brief is in [PROMPT.md](PROMPT.md).
 
 ## Layout
 
@@ -47,4 +47,5 @@ build, and Mesa's EGL (`libEGL`, `llvmpipe`) to run. No display server is needed
 - [docs/phase-0.md](docs/phase-0.md): feasibility results and baseline numbers
 - [docs/phase-1.md](docs/phase-1.md): extraction, live-site results, tests
 - [docs/phase-2.md](docs/phase-2.md): the reader, live-site results, known limits
+- [docs/phase-3.md](docs/phase-3.md): pictures and pixel mode, what was tested where
 - [docs/architecture.md](docs/architecture.md): how the pieces fit and why

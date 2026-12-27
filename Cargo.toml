@@ -29,7 +29,8 @@ url = "2.5"
 
 [profile.release]
 debug = false
-strip = "debuginfo"
+# Symbols are a quarter of the file. LTO was tried: a larger file and no faster.
+strip = true
 
 # Our own arithmetic is about screen sizes: a wrong row number should fail loudly in tests.
 [profile.release.package.tui]

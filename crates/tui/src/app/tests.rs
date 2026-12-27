@@ -36,6 +36,7 @@ fn app(width: u16, height: u16, preset: Preset) -> App<Vec<u8>> {
         data_dir: None,
         mode: None,
         images: crate::Images::Off,
+        background: crate::Background::Dark,
     };
     let graphics = Graphics {
         protocol: Some(Protocol::HalfBlocks),

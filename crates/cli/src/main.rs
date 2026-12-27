@@ -1,6 +1,7 @@
 //! `sdoc`: read documentation in the terminal, rendered by Servo.
 
 mod config;
+mod doctor;
 mod dump;
 mod target;
 
@@ -82,6 +83,14 @@ struct Args {
     /// auto, kitty, sixel, iterm2, halfblocks or off
     #[arg(long, value_name = "PROTOCOL")]
     images: Option<tui::Images>,
+
+    /// Colors for a dark or light background: auto, dark or light
+    #[arg(long)]
+    theme: Option<tui::Background>,
+
+    /// Check the renderer, terminal, fonts and directories, then exit
+    #[arg(long)]
+    doctor: bool,
 }
 
 /// HTML from stdin, kept in a file while Servo reads it.
@@ -120,6 +129,10 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn run(args: Args) -> Result<(), String> {
+    if args.doctor {
+        // Before the config is read, so a broken one can be reported.
+        return doctor::run();
+    }
     let config = Config::load()?;
     let ascii = args.ascii || config.ascii;
     let options = Options {
@@ -179,7 +192,13 @@ fn run(args: Args) -> Result<(), String> {
         (None, Some(name)) => name.parse()?,
         (None, None) => tui::Images::default(),
     };
+    let background = match (args.theme, &config.theme) {
+        (Some(theme), _) => theme,
+        (None, Some(name)) => name.parse()?,
+        (None, None) => tui::Background::default(),
+    };
     let settings = tui::Settings {
+        background,
         mode,
         images,
         engine: Options { early_documents: true, ..options },

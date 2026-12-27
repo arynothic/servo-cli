@@ -169,6 +169,7 @@ pub struct App<W: Write> {
     pub ascii: bool,
     pub mouse: bool,
     pub offline: bool,
+    pub javascript: bool,
     /// Terminal size in cells.
     pub size: (u16, u16),
     history: Store,
@@ -213,6 +214,7 @@ impl<W: Write> App<W> {
             ascii: settings.ascii,
             mouse: settings.mouse,
             offline: settings.engine.offline,
+            javascript: settings.engine.javascript,
             size,
             history: Store::new(data.as_deref(), "history"),
             bookmarks: Store::new(data.as_deref(), "bookmarks"),

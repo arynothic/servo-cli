@@ -18,12 +18,34 @@ pub struct Facts {
     /// Inside tmux: programs may talk to the outer terminal.
     pub passthrough: bool,
     pub tmux: bool,
+    /// From the background color, if the terminal tells.
+    pub light: Option<bool>,
 }
 
-/// Name, version, cell size and attributes. Every terminal answers the last one, so its
+/// Background color, then name and version, cell size and attributes. Every terminal answers the last one, so its
 /// reply marks the end.
 #[cfg(unix)]
-const QUESTIONS: &[u8] = b"\x1b[>0q\x1b[16t\x1b[14t\x1b[c";
+const QUESTIONS: &[u8] = b"\x1b]11;?\x1b\\\x1b[>0q\x1b[16t\x1b[14t\x1b[c";
+/// tmux answers these for the terminal around it. The rest comes from its own commands.
+#[cfg(unix)]
+const TMUX_QUESTIONS: &[u8] = b"\x1b]11;?\x1b\\\x1b[c";
+
+/// `rgb:ffff/ffff/ffff`, with one to four digits per channel.
+fn is_light(color: &str) -> Option<bool> {
+    let channels = color.strip_prefix("rgb:").or_else(|| color.strip_prefix("rgba:"))?;
+    let mut values = channels.split('/').map(|digits| {
+        let value = u32::from_str_radix(digits, 16).ok().filter(|_| (1..=4).contains(&digits.len()))?;
+        Some(value as f32 / ((1 << (4 * digits.len())) - 1) as f32)
+    });
+    let (red, green, blue) = (values.next()??, values.next()??, values.next()??);
+    Some(0.299 * red + 0.587 * green + 0.114 * blue > 0.5)
+}
+
+/// Some terminals set `COLORFGBG`, such as `15;0`: foreground, then background.
+fn light_from_variable(value: &str) -> Option<bool> {
+    let background: u8 = value.rsplit(';').next()?.parse().ok()?;
+    Some(matches!(background, 7 | 9..=15))
+}
 
 impl Facts {
     /// Read replies to `QUESTIONS`. Returns true once the last has arrived.
@@ -31,7 +53,9 @@ impl Facts {
     fn read(&mut self, replies: &str, size: Option<(u16, u16)>) -> bool {
         let mut done = false;
         for part in replies.split('\x1b') {
-            if let Some(name) = part.strip_prefix("P>|") {
+            if let Some(color) = part.strip_prefix("]11;") {
+                self.light = is_light(color.split('\x07').next().unwrap_or_default());
+            } else if let Some(name) = part.strip_prefix("P>|") {
                 self.name = name.to_owned();
             } else if let Some(attributes) = part.strip_prefix("[?").and_then(|p| p.split_once('c')) {
                 self.sixel = attributes.0.split(';').skip(1).any(|a| a == "4");
@@ -67,15 +91,17 @@ impl Facts {
     }
 }
 
+/// Output of a tmux command.
+pub fn tmux(arguments: &[&str]) -> Option<String> {
+    let output = Command::new("tmux").args(arguments).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 /// Ask tmux about the terminal around it.
 fn ask_tmux(facts: &mut Facts) {
-    let run = |arguments: &[&str]| {
-        let output = Command::new("tmux").args(arguments).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
     let format =
         "#{client_cell_width} #{client_cell_height} #{client_termname} #{client_termtype} #{client_termfeatures}";
-    let answer = run(&["display-message", "-p", format]).unwrap_or_default();
+    let answer = tmux(&["display-message", "-p", format]).unwrap_or_default();
     let mut parts = answer.splitn(4, ' ');
     let mut number = || parts.next().and_then(|n| n.parse::<u16>().ok()).filter(|n| *n > 0);
     facts.cell = number().zip(number());
@@ -84,18 +110,18 @@ fn ask_tmux(facts: &mut Facts) {
     facts.name = rest.to_owned();
     // tmux claims Sixel when it was built with it, even if the outer terminal has none.
     facts.sixel = rest.split([' ', ',']).any(|feature| feature == "sixel");
-    let passthrough = run(&["show-options", "-Apv", "allow-passthrough"]).unwrap_or_default();
+    let passthrough = tmux(&["show-options", "-Apv", "allow-passthrough"]).unwrap_or_default();
     facts.passthrough = matches!(&*passthrough, "on" | "all");
 }
 
 /// Send the questions and collect the replies. Must run before anything else reads input.
 #[cfg(unix)]
-fn ask_terminal(facts: &mut Facts, size: Option<(u16, u16)>) {
+fn ask_terminal(facts: &mut Facts, questions: &[u8], size: Option<(u16, u16)>) {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
     let mut out = std::io::stdout();
-    if out.write_all(QUESTIONS).and_then(|()| out.flush()).is_err() {
+    if out.write_all(questions).and_then(|()| out.flush()).is_err() {
         return;
     }
     // Long enough for a slow SSH link. Terminals normally answer within milliseconds.
@@ -122,8 +148,14 @@ fn ask_terminal(facts: &mut Facts, size: Option<(u16, u16)>) {
     }
 }
 
+/// What was found, for the reader and for `--doctor`.
+pub struct Terminal {
+    pub graphics: Graphics,
+    pub facts: Facts,
+}
+
 /// Look at the terminal. Needs raw mode when `ask` is set.
-pub fn detect(ask: bool) -> Graphics {
+pub fn detect(ask: bool) -> Terminal {
     let var = |name| env::var(name).unwrap_or_default();
     let multiplexer = Multiplexer::detect();
     let mut facts = Facts {
@@ -133,12 +165,15 @@ pub fn detect(ask: bool) -> Graphics {
         ..Default::default()
     };
     let window = crossterm::terminal::window_size().ok();
+    #[cfg(unix)]
+    if ask && facts.term != "linux" && multiplexer != Multiplexer::Screen {
+        let questions = if facts.tmux { TMUX_QUESTIONS } else { QUESTIONS };
+        ask_terminal(&mut facts, questions, window.as_ref().map(|w| (w.columns, w.rows)));
+    }
     if facts.tmux {
         ask_tmux(&mut facts);
-    } else if ask && multiplexer == Multiplexer::None && facts.term != "linux" {
-        #[cfg(unix)]
-        ask_terminal(&mut facts, window.as_ref().map(|w| (w.columns, w.rows)));
     }
+    facts.light = facts.light.or_else(|| light_from_variable(&var("COLORFGBG")));
     let from_window = window
         .filter(|w| w.columns > 0 && w.rows > 0)
         .map(|w| (w.width / w.columns, w.height / w.rows))
@@ -150,7 +185,7 @@ pub fn detect(ask: bool) -> Graphics {
         multiplexer,
     };
     log::info!("{facts:?} -> {graphics:?}");
-    graphics
+    Terminal { graphics, facts }
 }
 
 #[cfg(test)]
@@ -176,6 +211,19 @@ mod tests {
         assert_eq!(facts("\x1b[?6c").protocol(), None);
         // The first number is the terminal class, not a feature.
         assert_eq!(facts("\x1b[?4;6c").protocol(), None);
+    }
+
+    #[test]
+    fn background_color() {
+        let reply = |color: &str| facts(&format!("\x1b]11;{color}\x1b[?62c")).light;
+        assert_eq!(reply("rgb:ffff/ffff/ffff\x1b\\"), Some(true));
+        assert_eq!(reply("rgb:1a1a/1b1b/2626\x07"), Some(false));
+        assert_eq!(reply("rgb:fd/f6/e3\x07"), Some(true));
+        assert_eq!(reply("nonsense\x07"), None);
+        assert_eq!(reply("rgb:/ff/ff\x07"), None);
+        assert_eq!(light_from_variable("0;15"), Some(true));
+        assert_eq!(light_from_variable("15;default;0"), Some(false));
+        assert_eq!(light_from_variable(""), None);
     }
 
     #[test]

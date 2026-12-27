@@ -61,6 +61,10 @@ and other schemes are refused.
 **History needs its own signal.** Servo can bring a page back from memory without any load
 event, and single-page sites change address without loading, so both trigger a new reading.
 
+**No background service.** The brief suggests an optional warm process. A page read before
+appears in 7 to 31 ms without Servo, and a new local page in about 0.1 s, so a service
+would save little and hold over 150 MB.
+
 ## Security trade-off: single process
 
 Servo runs in one process with no sandbox. This saves memory and startup time, and suits

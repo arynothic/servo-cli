@@ -2,6 +2,7 @@
 
 mod app;
 mod clipboard;
+mod doctor;
 mod find;
 mod fuzzy;
 mod graphics;
@@ -23,6 +24,7 @@ use crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::{cursor, execute};
+pub use doctor::terminal_report;
 use graphics::{Graphics, Protocol};
 use keymap::Keymap;
 use ratatui::Terminal;
@@ -50,6 +52,28 @@ impl std::str::FromStr for ViewMode {
             "hybrid" => Ok(Self::Hybrid),
             "pixel" => Ok(Self::Pixel),
             _ => Err(format!("unknown mode {name:?} (reader, hybrid or pixel)")),
+        }
+    }
+}
+
+/// Which colors stay readable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    /// Ask the terminal; dark if it does not say.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl std::str::FromStr for Background {
+    type Err = String;
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "auto" => Ok(Self::Auto),
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            _ => Err(format!("unknown theme {name:?} (auto, dark or light)")),
         }
     }
 }
@@ -104,7 +128,9 @@ pub struct Settings {
     pub start: Option<Url>,
     /// Turns typed text into an address.
     pub resolve: Resolver,
+    /// `light` is ignored when `background` is `Auto`.
     pub theme: Theme,
+    pub background: Background,
     pub ascii: bool,
     pub mouse: bool,
     pub raw: bool,
@@ -195,7 +221,15 @@ pub fn run(mut settings: Settings, keymap: Keymap) -> Result<(), String> {
         default_hook(info);
     }));
     let screen = Screen::enter(settings.mouse).map_err(|e| format!("terminal: {e}"))?;
-    let mut graphics = probe::detect(settings.images != Images::Off);
+    let ask = settings.images != Images::Off || settings.background == Background::Auto;
+    let probe::Terminal { mut graphics, facts } = probe::detect(ask);
+    let light = match settings.background {
+        Background::Auto => facts.light,
+        fixed => Some(fixed == Background::Light),
+    };
+    settings.theme.light = light == Some(true);
+    // Sites with a dark design should match the terminal. If unsure, let them be light.
+    settings.engine.dark = light == Some(false);
     let (view, protocol) = choose_view(settings.mode, settings.images, graphics.protocol, settings.theme.color);
     graphics.protocol = protocol;
     let scale = graphics.scale();

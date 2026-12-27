@@ -33,6 +33,8 @@ pub struct Config {
     /// Image protocol, as for `--images`.
     pub images: Option<String>,
     pub ascii: bool,
+    /// `auto`, `dark` or `light`.
+    pub theme: Option<String>,
 }
 
 impl Config {

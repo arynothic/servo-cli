@@ -299,6 +299,9 @@ fn status_bar<W: Write>(app: &App<W>, buf: &mut Buffer, area: Rect) -> Option<Po
     if tab.raw {
         right.push("raw".into());
     }
+    if !app.javascript {
+        right.push("no js".into());
+    }
     if app.offline {
         right.push("offline".into());
     }

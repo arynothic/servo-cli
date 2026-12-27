@@ -190,3 +190,27 @@ fn html_from_stdin_leaves_no_files_behind() {
         .any(|e| e.file_name().to_string_lossy().starts_with("sdoc-stdin"));
     assert!(!left);
 }
+
+#[test]
+fn doctor_reports_problems_and_a_broken_config() {
+    let home = std::env::temp_dir().join(format!("sdoc-doctor-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("config/sdoc")).unwrap();
+    let doctor = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sdoc"));
+        command.arg("--doctor").stdin(Stdio::null()).env_remove("TMUX");
+        for (name, dir) in [("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data")] {
+            command.env(name, home.join(dir));
+        }
+        command.output().unwrap()
+    };
+    let healthy = doctor();
+    let text = String::from_utf8_lossy(&healthy.stdout).into_owned();
+    assert!(healthy.status.success(), "{text}");
+    assert!(text.contains("ok   Renderer"), "{text}");
+    std::fs::write(home.join("config/sdoc/config.toml"), "colour = 1").unwrap();
+    let broken = doctor();
+    let text = String::from_utf8_lossy(&broken.stdout).into_owned();
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(!broken.status.success());
+    assert!(text.contains("FAIL Config") && text.contains("colour"), "{text}");
+}

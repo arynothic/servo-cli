@@ -19,10 +19,10 @@ use servo::{
     Code, ConsoleLogLevel, DeviceIntRect, DevicePoint, EventLoopWaker, InputEvent, JSValue, JavaScriptEvaluationError,
     Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
     MouseMoveEvent, NamedKey, RenderingContext, RgbaImage, Servo, ServoBuilder, SoftwareRenderingContext, Theme,
-    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewPoint, WebViewRect, WheelDelta, WheelEvent, WheelMode,
+    TraversalId, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewPoint, WebViewRect, WheelDelta, WheelEvent, WheelMode,
 };
-use url::Url;
+use url::{Position, Url};
 
 use crate::{Command, Event, Extraction, MouseAction, Options, PageKey, Picture, TabId, WaitFor, gl, prefs};
 
@@ -40,6 +40,8 @@ const EMPTY_LIMIT: Duration = Duration::from_secs(4);
 const SETTLE_LIMIT: Duration = Duration::from_secs(8);
 /// Show a slow page's content before its last subresource arrives.
 const EARLY_AFTER: Duration = Duration::from_millis(1500);
+/// Time a single-page site gets to start changing after it changes its address.
+const SOFT_NAVIGATION: Duration = Duration::from_millis(400);
 const SEARCH_INTERVAL: Duration = Duration::from_millis(150);
 const SEARCH_TICKS: u32 = 40;
 /// Pixel mode frame cap: terminals cannot usefully draw faster.
@@ -62,17 +64,39 @@ impl EventLoopWaker for Waker {
 /// What delegate and script callbacks tell the main loop.
 enum Notice {
     Url(Url),
+    /// Back or forward finished. A page kept in memory comes back without load events.
+    Traversed,
     Load(LoadStatus),
-    History { index: usize, count: usize },
+    History {
+        index: usize,
+        count: usize,
+    },
     Changed,
     Frame,
     Crashed(String),
-    Probe { generation: u64, result: Option<Probe> },
-    Extracted { generation: u64, settled: bool, result: Result<String, String> },
-    Clicked { found: bool },
-    Search { result: Option<SearchReply> },
-    Located { el: ElementId, rect: Option<[f32; 4]> },
-    Captured { el: ElementId, picture: Option<Picture> },
+    Probe {
+        generation: u64,
+        result: Option<Probe>,
+    },
+    Extracted {
+        generation: u64,
+        settled: bool,
+        result: Result<String, String>,
+    },
+    Clicked {
+        found: bool,
+    },
+    Search {
+        result: Option<SearchReply>,
+    },
+    Located {
+        el: ElementId,
+        rect: Option<[f32; 4]>,
+    },
+    Captured {
+        el: ElementId,
+        picture: Option<Picture>,
+    },
 }
 
 type Notices = Rc<RefCell<VecDeque<(TabId, Notice)>>>;
@@ -115,6 +139,9 @@ impl WebViewDelegate for Delegate {
     fn notify_history_changed(&self, _: WebView, entries: Vec<Url>, index: usize) {
         self.push(Notice::History { index, count: entries.len() });
     }
+    fn notify_traversal_complete(&self, _: WebView, _: TraversalId) {
+        self.push(Notice::Traversed);
+    }
     fn notify_new_frame_ready(&self, _: WebView) {
         self.push(Notice::Frame);
     }
@@ -147,6 +174,8 @@ impl WebViewDelegate for Delegate {
 struct Load {
     started: Instant,
     completed: Option<Instant>,
+    /// Do not settle before this.
+    not_before: Instant,
     head: bool,
     probing: bool,
     next_probe: Instant,
@@ -160,6 +189,7 @@ impl Load {
         Self {
             started: now,
             completed: None,
+            not_before: now,
             head: false,
             probing: false,
             next_probe: now,
@@ -175,6 +205,7 @@ struct Search {
     next: Instant,
     waiting: bool,
     last_count: usize,
+    same: u32,
 }
 
 struct Tab {
@@ -182,6 +213,8 @@ struct Tab {
     wait: WaitFor,
     extraction: Extraction,
     load: Load,
+    /// The address without its fragment.
+    page: Option<String>,
     /// Bumped by each navigation, so answers about an older page are ignored.
     generation: u64,
     extracting: bool,
@@ -383,7 +416,8 @@ impl Main {
                 });
             },
             Command::Search { tab, query } => self.with(tab, |t| {
-                t.search = Some(Search { query, tick: 0, next: Instant::now(), waiting: false, last_count: 0 });
+                t.search =
+                    Some(Search { query, tick: 0, next: Instant::now(), waiting: false, last_count: 0, same: 0 });
             }),
             Command::CaptureElement { tab, el } => {
                 self.with(tab, |t| t.captures.push_back(el));
@@ -478,6 +512,7 @@ impl Main {
             wait,
             extraction,
             load: Load::new(),
+            page: None,
             generation: 0,
             extracting: false,
             extract_again: false,
@@ -543,7 +578,21 @@ impl Main {
     fn notice(&mut self, id: TabId, notice: Notice) {
         let Some(tab) = self.tabs.get_mut(&id) else { return };
         match notice {
-            Notice::Url(url) => self.send(Event::Url { tab: id, url: SafeText::single_line(url.as_str()) }),
+            Notice::Traversed => {
+                if tab.load.settled {
+                    tab.settle_again(Duration::ZERO);
+                }
+            },
+            Notice::Url(url) => {
+                let page = Some(url[..Position::AfterQuery].to_owned());
+                let moved = tab.page.is_some() && tab.page != page;
+                tab.page = page;
+                if moved && tab.load.settled {
+                    // The page changed its own address. New content usually follows shortly.
+                    tab.settle_again(SOFT_NAVIGATION);
+                }
+                self.send(Event::Url { tab: id, url: SafeText::single_line(url.as_str()) });
+            },
             Notice::Load(LoadStatus::Started) => {
                 tab.begin_load();
                 self.send(Event::Loading(id));
@@ -631,7 +680,8 @@ impl Main {
             WaitFor::Load => since_complete.is_some(),
             WaitFor::Selector(_) => probe.selected,
             WaitFor::Idle => since_complete.is_some_and(|elapsed| {
-                probe.quiet >= QUIET_MS && (probe.content || elapsed > EMPTY_LIMIT) || elapsed > SETTLE_LIMIT
+                Instant::now() >= load.not_before && probe.quiet >= QUIET_MS && (probe.content || elapsed > EMPTY_LIMIT)
+                    || elapsed > SETTLE_LIMIT
             }),
         };
         if ready {
@@ -679,9 +729,10 @@ impl Main {
         search.tick += 1;
         search.next = Instant::now() + SEARCH_INTERVAL;
         let (state, results) = reply.map_or((String::new(), Vec::new()), |r| (r.state, r.results));
-        // Results stream in: wait until two looks agree.
-        let stable = !results.is_empty() && results.len() == search.last_count;
+        // Results stream in: wait until three looks agree.
+        search.same = if results.len() == search.last_count { search.same + 1 } else { 0 };
         search.last_count = results.len();
+        let stable = !results.is_empty() && search.same >= 2;
         if stable {
             let query = std::mem::take(&mut search.query);
             tab.search = None;
@@ -826,6 +877,14 @@ impl Main {
 }
 
 impl Tab {
+    /// Read the page again once it is quiet, without a new load.
+    fn settle_again(&mut self, wait: Duration) {
+        self.begin_load();
+        let now = Instant::now();
+        self.load.completed = Some(now);
+        self.load.not_before = now + wait;
+    }
+
     fn begin_load(&mut self) {
         self.load = Load::new();
         self.generation += 1;

@@ -3,6 +3,18 @@
 ((query, tick) => {
   const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
   const clean = s => (s || "").replace(/\s+/g, " ").trim();
+  /** Text split where block elements start and end: title, breadcrumb, summary. */
+  const parts = (el, out = [""]) => {
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) out[out.length - 1] += node.data;
+      if (node.nodeType !== 1 || /^(SVG|SCRIPT|STYLE)$/i.test(node.nodeName)) continue;
+      const block = !/^(inline|contents|none)/.test(getComputedStyle(node).display);
+      if (block) out.push("");
+      parts(node, out);
+      if (block) out.push("");
+    }
+    return out;
+  };
   const reply = (state, results = []) => JSON.stringify({ state, results });
   const INPUTS = ".DocSearch-Input,.VPLocalSearchBox input,.pagefind-ui__search-input,input.md-search__input,input.search-input,#mdbook-searchbar,#searchbar,input[type=search],input[role=searchbox],input[role=combobox],[role=search] input:not([type=hidden]),#rtd-search-form input,input[name=q],input[name=search]";
   const BUTTONS = ".DocSearch-Button,#search-toggle,#mdbook-search-toggle,#search-button a,#search-button,[data-open-modal],label[for=__search],button[aria-label*=search i],button[class*=search i],a.search-button,mdn-search-button button";
@@ -32,7 +44,7 @@
   }
   const seen = new Set(), results = [];
   for (const a of all(RESULTS)) {
-    const text = clean(a.textContent);
+    const text = parts(a).map(clean).filter(Boolean).join(" - ");
     if (!text || !a.href || seen.has(a.href)) continue;
     seen.add(a.href);
     results.push({ text: text.slice(0, 200), href: a.href });

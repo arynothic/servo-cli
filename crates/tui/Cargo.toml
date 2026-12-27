@@ -14,6 +14,7 @@ doc-model.workspace = true
 engine.workspace = true
 log.workspace = true
 percent-encoding.workspace = true
+png = "0.18"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-segmentation = "1"
 url.workspace = true

@@ -3,23 +3,25 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
-use doc_model::layout::{TargetKind, layout, toggle_details};
+use doc_model::layout::{ImageSpace, TargetKind, layout, toggle_details};
 use doc_model::model::{Block, ControlKind, ElementId, Inline, NavLink};
 use doc_model::{Document, Layout, LayoutOptions, SafeText};
 use engine::snapshot::Snapshots;
-use engine::{Command, Engine, Event, Extraction, TabId, WaitFor};
+use engine::{Command, Engine, Event, Extraction, MouseAction, PageKey, Picture, TabId, WaitFor};
 use percent_encoding::percent_decode_str;
 use url::{Position, Url};
 
 use crate::find::{Match, find};
+use crate::graphics::{Canvas, Graphics, Painter, Protocol};
 use crate::input::Input;
 use crate::keymap::{Action, Key, Keymap, Lookup, Preset};
 use crate::store::Store;
 use crate::theme::Theme;
-use crate::{Settings, clipboard, fuzzy};
+use crate::{Settings, ViewMode, clipboard, fuzzy};
 
 const TOAST_TIME: Duration = Duration::from_millis(2500);
 /// How long `g` waits for `gt` or `gg` before acting alone.
@@ -46,10 +48,21 @@ pub struct Tab {
     pub focus: Option<usize>,
     /// The next document belongs to a new page, so do not keep the scroll position.
     arriving: bool,
+    /// Pictures asked for, by element.
+    pub pictures: HashMap<ElementId, Capture>,
+    /// The page as Servo paints it, in pixel mode.
+    pub frame: Option<Rc<Canvas>>,
+    new_frame: Option<Picture>,
     fragment: Option<String>,
     /// Where the reader was on pages visited in this tab.
     positions: HashMap<String, usize>,
     recorded: Option<String>,
+}
+
+pub enum Capture {
+    Asked,
+    Failed,
+    Ready(Rc<Canvas>),
 }
 
 pub struct Find {
@@ -127,7 +140,11 @@ pub enum Mode {
     Hint(Hints),
     Prompt(PromptKind, Input),
     Picker(Picker),
-    Help { scroll: usize },
+    Help {
+        scroll: usize,
+    },
+    /// Keys go to the page.
+    Interact,
 }
 
 pub struct Toast {
@@ -157,6 +174,11 @@ pub struct App<W: Write> {
     history: Store,
     bookmarks: Store,
     snapshots: Option<Snapshots>,
+    pub painter: Painter,
+    pub view: ViewMode,
+    /// Where leaving pixel mode returns to.
+    text_view: ViewMode,
+    images_loaded: bool,
     pub quit: bool,
     pub dirty: bool,
     /// Picker rows as last drawn: first row on screen and first item, for clicks.
@@ -166,7 +188,14 @@ pub struct App<W: Write> {
 }
 
 impl<W: Write> App<W> {
-    pub fn new(settings: Settings, keymap: Keymap, size: (u16, u16), out: W) -> Self {
+    pub fn new(
+        settings: Settings,
+        keymap: Keymap,
+        graphics: Graphics,
+        view: ViewMode,
+        size: (u16, u16),
+        out: W,
+    ) -> Self {
         let data = settings.data_dir.clone();
         let snapshots = settings.engine.cache_dir.as_deref().map(Snapshots::new);
         let mut app = Self {
@@ -188,6 +217,10 @@ impl<W: Write> App<W> {
             history: Store::new(data.as_deref(), "history"),
             bookmarks: Store::new(data.as_deref(), "bookmarks"),
             snapshots,
+            painter: Painter::new(graphics),
+            view,
+            text_view: if view == ViewMode::Reader { ViewMode::Reader } else { ViewMode::Hybrid },
+            images_loaded: settings.engine.load_images,
             quit: false,
             dirty: true,
             picker_rows: None,
@@ -266,6 +299,9 @@ impl<W: Write> App<W> {
             find: None,
             focus: None,
             arriving: true,
+            pictures: HashMap::new(),
+            frame: None,
+            new_frame: None,
             fragment: None,
             positions: HashMap::new(),
             recorded: None,
@@ -290,11 +326,18 @@ impl<W: Write> App<W> {
     }
 
     fn switch_to(&mut self, index: usize) {
+        if self.view == ViewMode::Pixel && self.active < self.tabs.len() && self.tab().live {
+            let tab = self.tab().id;
+            self.engine().send(Command::SetPainting { tab, on: false });
+        }
         self.active = index;
         let tab = self.tab();
         let (id, live) = (tab.id, tab.live);
         if live {
             self.engine().send(Command::Activate(id));
+            if self.view == ViewMode::Pixel {
+                self.engine().send(Command::SetPainting { tab: id, on: true });
+            }
         }
         self.relayout();
         self.dirty = true;
@@ -338,10 +381,19 @@ impl<W: Write> App<W> {
             extraction: Extraction { selector: None, raw: tab.raw },
         };
         self.engine().send(command);
+        if self.view == ViewMode::Pixel {
+            let id = self.tab().id;
+            self.resize_page();
+            self.engine().send(Command::SetPainting { tab: id, on: true });
+        }
         self.dirty = true;
     }
 
     fn open_new_tab(&mut self, url: Url) {
+        if self.view == ViewMode::Pixel && self.tab().live {
+            let tab = self.tab().id;
+            self.engine().send(Command::SetPainting { tab, on: false });
+        }
         self.add_tab();
         self.open(url);
     }
@@ -466,6 +518,7 @@ impl<W: Write> App<W> {
                 let Some(i) = find_tab(&self.tabs, tab) else { return };
                 self.tabs[i].loading = false;
                 let reload = self.keymap.first_key(Action::Reload);
+                (self.tabs[i].frame, self.tabs[i].new_frame) = (None, None);
                 let page = message_page("This page crashed", &reason, &[format!("Press {reload} to load it again.")]);
                 self.show(i, page, false);
             },
@@ -493,7 +546,18 @@ impl<W: Write> App<W> {
                     self.complain("This page has no search box I can use");
                 }
             },
-            Event::Element { .. } | Event::Frame { .. } => {},
+            Event::Element { tab, el, picture } => {
+                let Some(i) = find_tab(&self.tabs, tab) else { return };
+                let slot = self.tabs[i].layout.images.iter().find(|s| s.image.el == Some(el));
+                let Some(slot) = slot else { return };
+                let canvas = picture.and_then(|p| self.painter.canvas(&p, slot.columns as u16, slot.rows as u16));
+                self.tabs[i].pictures.insert(el, canvas.map_or(Capture::Failed, Capture::Ready));
+            },
+            Event::Frame { tab, picture } => {
+                if let Some(i) = find_tab(&self.tabs, tab).filter(|_| self.view == ViewMode::Pixel) {
+                    self.tabs[i].new_frame = Some(picture);
+                }
+            },
         }
     }
 
@@ -551,10 +615,10 @@ impl<W: Write> App<W> {
     }
 
     fn show(&mut self, index: usize, document: Document, saved_copy: bool) {
-        let options = self.layout_options();
+        let options = self.layout_options(!saved_copy);
         let tab = &mut self.tabs[index];
         let place = if tab.arriving { None } else { Some(tab.place()) };
-        tab.layout = layout(&document, &options);
+        tab.set_layout(layout(&document, &options));
         tab.document = Some(document);
         tab.saved_copy = saved_copy;
         if tab.focus.is_some_and(|f| f >= tab.layout.targets.len()) {
@@ -581,18 +645,235 @@ impl<W: Write> App<W> {
         self.dirty = true;
     }
 
-    fn layout_options(&self) -> LayoutOptions {
-        LayoutOptions { width: self.columns().1.into(), ascii: self.ascii, plain: !self.theme.color, images: None }
+    fn layout_options(&self, live: bool) -> LayoutOptions {
+        let show = live && self.view != ViewMode::Reader && self.images_loaded;
+        let images = self.painter.graphics.protocol.filter(|_| show).map(|_| {
+            let (width, height) = self.page_cell();
+            let scale = self.painter.graphics.scale();
+            ImageSpace {
+                cell_width: width / scale,
+                cell_height: height / scale,
+                max_rows: (self.page_rows() * 3 / 4).max(4),
+            }
+        });
+        LayoutOptions { width: self.columns().1.into(), ascii: self.ascii, plain: !self.theme.color, images }
+    }
+
+    // ---- pictures and pixel mode ------------------------------------------
+
+    /// Pixels Servo paints per terminal cell.
+    fn page_cell(&self) -> (f32, f32) {
+        let graphics = self.painter.graphics;
+        match graphics.protocol {
+            Some(Protocol::HalfBlocks) | None => (8.0 * graphics.scale(), 16.0 * graphics.scale()),
+            _ => (graphics.cell.0.into(), graphics.cell.1.into()),
+        }
+    }
+
+    /// Pixel mode is on and there is something to show.
+    pub fn pixels(&self) -> bool {
+        self.view == ViewMode::Pixel && self.tab().frame.is_some()
+    }
+
+    fn resize_page(&mut self) {
+        let (width, height) = if self.view == ViewMode::Pixel {
+            let cell = self.page_cell();
+            (u32::from(self.size.0) * cell.0 as u32, self.page_rows() as u32 * cell.1 as u32)
+        } else {
+            self.settings.engine.viewport
+        };
+        self.engine().send(Command::Resize { width, height });
+    }
+
+    pub fn set_view(&mut self, view: ViewMode) {
+        if view == self.view {
+            return;
+        }
+        if view != ViewMode::Reader && self.painter.graphics.protocol.is_none() {
+            return self.complain("No way to show pictures here. Try --images halfblocks");
+        }
+        let was = std::mem::replace(&mut self.view, view);
+        if view != ViewMode::Pixel {
+            self.text_view = view;
+        }
+        let (id, live) = (self.tab().id, self.tab().live && !self.offline);
+        let reload = view != ViewMode::Reader && !self.images_loaded;
+        if reload {
+            self.images_loaded = true;
+            self.settings.engine.load_images = true;
+        }
+        if self.engine.is_some() {
+            if reload {
+                self.engine().send(Command::SetLoadImages(true));
+            }
+            if view == ViewMode::Pixel || was == ViewMode::Pixel {
+                self.resize_page();
+            }
+            if live {
+                self.engine().send(Command::SetPainting { tab: id, on: view == ViewMode::Pixel });
+                if reload {
+                    self.tab_mut().loading = true;
+                    self.engine().send(Command::Reload(id));
+                } else if view == ViewMode::Pixel {
+                    let tab = self.tab();
+                    let above = tab.layout.headings.iter().rfind(|h| h.line <= tab.scroll && !h.id.is_empty());
+                    let id = above.filter(|_| tab.scroll > 0).map(|h| h.id.to_string()).unwrap_or_default();
+                    let tab = tab.id;
+                    self.engine().send(Command::ScrollTo { tab, id });
+                }
+            }
+        }
+        for tab in &mut self.tabs {
+            (tab.frame, tab.new_frame) = (None, None);
+        }
+        if view == ViewMode::Pixel && !live {
+            self.view = self.text_view;
+            return self.complain("This needs the live page");
+        }
+        self.relayout();
+    }
+
+    /// Get ready to draw: take the newest frame and ask for pictures near the view.
+    pub fn prepare(&mut self) {
+        let (columns, rows) = (self.size.0, self.page_rows() as u16);
+        let tab = &mut self.tabs[self.active];
+        if let Some(picture) = tab.new_frame.take()
+            && !tab.frame.as_ref().is_some_and(|f| f.shows(&picture))
+        {
+            tab.frame = self.painter.canvas(&picture, columns, rows);
+            self.dirty = true;
+        }
+        let tab = self.tab();
+        if self.view != ViewMode::Hybrid || !tab.live || tab.saved_copy || tab.loading || self.offline {
+            return;
+        }
+        let screen = self.page_rows();
+        let near = |slot: &doc_model::layout::ImageSlot, screens: usize| {
+            slot.line < tab.scroll + screen * (screens + 1) && slot.line + slot.rows + screen * screens > tab.scroll
+        };
+        let mut wanted = Vec::new();
+        let mut far = Vec::new();
+        for slot in &tab.layout.images {
+            let Some(el) = slot.image.el else { continue };
+            if near(slot, 1) && !tab.pictures.contains_key(&el) {
+                wanted.push(el);
+            } else if !near(slot, 5) {
+                far.push(el);
+            }
+        }
+        let id = tab.id;
+        for el in far {
+            self.tab_mut().pictures.remove(&el);
+        }
+        for el in wanted {
+            self.tab_mut().pictures.insert(el, Capture::Asked);
+            self.engine().send(Command::CaptureElement { tab: id, el });
+        }
+    }
+
+    /// Middle of a cell, in page pixels.
+    fn page_point(&self, column: u16, row: u16) -> (f32, f32) {
+        let (width, height) = self.page_cell();
+        let top = u16::from(self.tabs.len() > 1);
+        ((f32::from(column) + 0.5) * width, (f32::from(row.saturating_sub(top)) + 0.5) * height)
+    }
+
+    fn page_mouse(&mut self, column: u16, row: u16, action: MouseAction) {
+        let top = u16::from(self.tabs.len() > 1);
+        if row < top || usize::from(row - top) >= self.page_rows() {
+            return;
+        }
+        let ((x, y), tab) = (self.page_point(column, row), self.tab().id);
+        self.engine().send(Command::Mouse { tab, x, y, action });
+    }
+
+    fn page_wheel(&mut self, column: u16, row: u16, lines: isize) {
+        let (x, y) = self.page_point(column, row);
+        let dy = lines as f64 * f64::from(self.page_cell().1);
+        let tab = self.tab().id;
+        self.engine().send(Command::Wheel { tab, x, y, dx: 0.0, dy });
+    }
+
+    fn page_key(&mut self, key: Key) {
+        use crossterm::event::KeyModifiers;
+        let named = match key.code {
+            KeyCode::Char(c) => PageKey::Char(c),
+            KeyCode::Enter => PageKey::Named("Enter"),
+            KeyCode::Tab | KeyCode::BackTab => PageKey::Named("Tab"),
+            KeyCode::Backspace => PageKey::Named("Backspace"),
+            KeyCode::Delete => PageKey::Named("Delete"),
+            KeyCode::Left => PageKey::Named("ArrowLeft"),
+            KeyCode::Right => PageKey::Named("ArrowRight"),
+            KeyCode::Up => PageKey::Named("ArrowUp"),
+            KeyCode::Down => PageKey::Named("ArrowDown"),
+            KeyCode::Home => PageKey::Named("Home"),
+            KeyCode::End => PageKey::Named("End"),
+            KeyCode::PageUp => PageKey::Named("PageUp"),
+            KeyCode::PageDown => PageKey::Named("PageDown"),
+            _ => return,
+        };
+        let has = |m| key.modifiers.contains(m);
+        let command = Command::Key {
+            tab: self.tab().id,
+            key: named,
+            ctrl: has(KeyModifiers::CONTROL),
+            alt: has(KeyModifiers::ALT),
+            shift: has(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab,
+        };
+        self.engine().send(command);
+    }
+
+    /// Actions that mean something else on the painted page. Returns true if handled.
+    fn run_on_pixels(&mut self, action: Action) -> bool {
+        let page = self.page_rows().saturating_sub(2).max(1) as isize;
+        let (column, row) = (self.size.0 / 2, self.page_rows() as u16 / 2);
+        let far = 1_000_000;
+        let lines = match action {
+            Action::LineDown => 2,
+            Action::LineUp => -2,
+            Action::HalfDown => page / 2,
+            Action::HalfUp => -(page / 2),
+            Action::PageDown => page,
+            Action::PageUp => -page,
+            Action::Top => -far,
+            Action::Bottom => far,
+            Action::FocusNext | Action::FocusPrev | Action::Activate => {
+                let code = match action {
+                    Action::FocusNext => KeyCode::Tab,
+                    Action::FocusPrev => KeyCode::BackTab,
+                    _ => KeyCode::Enter,
+                };
+                self.page_key(Key { code, modifiers: crossterm::event::KeyModifiers::NONE });
+                return true;
+            },
+            Action::NextHeading
+            | Action::PrevHeading
+            | Action::Hint
+            | Action::HintNewTab
+            | Action::CopyCode
+            | Action::Toc
+            | Action::Find
+            | Action::FindNext
+            | Action::FindPrev => {
+                // These work on text.
+                self.set_view(self.text_view);
+                return false;
+            },
+            _ => return false,
+        };
+        self.page_wheel(column, row, lines);
+        true
     }
 
     /// Reflow for a new width, keeping the reader's place.
     fn relayout(&mut self) {
-        let options = self.layout_options();
+        let options = self.layout_options(!self.tab().saved_copy);
         let rows = self.page_rows();
         let tab = self.tab_mut();
         let Some(document) = &tab.document else { return };
         let place = tab.place();
-        tab.layout = layout(document, &options);
+        let new = layout(document, &options);
+        tab.set_layout(new);
         tab.scroll = tab.find_place(place).min(tab.layout.lines.len().saturating_sub(rows));
         tab.refresh_find();
         self.dirty = true;
@@ -608,6 +889,9 @@ impl<W: Write> App<W> {
         }
         if !self.pending.is_empty() {
             times.push(self.pending_since + SEQUENCE_TIME);
+        }
+        if self.painter.waiting() {
+            times.push(Instant::now() + Duration::from_millis(15));
         }
         if self.tab().loading {
             times.push(Instant::now() + Duration::from_millis(120));
@@ -628,7 +912,7 @@ impl<W: Write> App<W> {
             }
             self.dirty = true;
         }
-        if self.tab().loading {
+        if self.tab().loading || self.painter.waiting() {
             self.dirty = true;
         }
     }
@@ -643,7 +927,11 @@ impl<W: Write> App<W> {
             },
             TermEvent::Resize(width, height) => {
                 self.size = (width, height);
+                self.painter.forget_screen();
                 self.relayout();
+                if self.view == ViewMode::Pixel && self.engine.is_some() {
+                    self.resize_page();
+                }
                 self.dirty = true;
             },
             TermEvent::Paste(text) => {
@@ -657,6 +945,22 @@ impl<W: Write> App<W> {
                 }
                 self.prompt_changed();
                 self.dirty = true;
+            },
+            TermEvent::Mouse(mouse) if self.pixels() && matches!(self.mode, Mode::Normal | Mode::Interact) => {
+                let (column, row) = (mouse.column, mouse.row);
+                match mouse.kind {
+                    MouseEventKind::ScrollDown => self.page_wheel(column, row, WHEEL_LINES as isize),
+                    MouseEventKind::ScrollUp => self.page_wheel(column, row, -(WHEEL_LINES as isize)),
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.page_mouse(column, row, MouseAction::Move);
+                        self.page_mouse(column, row, MouseAction::Down);
+                    },
+                    MouseEventKind::Up(MouseButton::Left) => self.page_mouse(column, row, MouseAction::Up),
+                    MouseEventKind::Moved | MouseEventKind::Drag(MouseButton::Left) => {
+                        self.page_mouse(column, row, MouseAction::Move);
+                    },
+                    _ => {},
+                }
             },
             TermEvent::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::ScrollDown => self.wheel(true),
@@ -720,6 +1024,8 @@ impl<W: Write> App<W> {
         let cancel = key.code == KeyCode::Esc || key == "ctrl-c".parse().expect("valid key");
         match &mut self.mode {
             Mode::Normal => self.normal_key(key),
+            Mode::Interact if cancel => self.mode = Mode::Normal,
+            Mode::Interact => self.page_key(key),
             Mode::Help { scroll } => match key.code {
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -810,6 +1116,10 @@ impl<W: Write> App<W> {
     }
 
     pub fn run(&mut self, action: Action) {
+        self.dirty = true;
+        if self.pixels() && self.run_on_pixels(action) {
+            return;
+        }
         let page = self.page_rows().saturating_sub(2).max(1) as isize;
         match action {
             Action::LineDown => self.scroll_by(1),
@@ -866,6 +1176,14 @@ impl<W: Write> App<W> {
             Action::Back | Action::Forward => self.travel(action == Action::Back),
             Action::Reload => self.reload(),
             Action::ToggleRaw => self.toggle_raw(),
+            Action::TogglePixels => {
+                self.set_view(if self.view == ViewMode::Pixel { self.text_view } else { ViewMode::Pixel });
+            },
+            Action::Interact if self.pixels() => self.mode = Mode::Interact,
+            Action::Interact => {
+                let key = self.keymap.first_key(Action::TogglePixels);
+                self.say(format!("Press {key} for the drawn page first"));
+            },
             Action::History => {
                 let items = self.history.entries().into_iter().map(|e| entry_item(e, Choice::Page)).collect();
                 self.pick("History", items, "No history yet");
@@ -1018,12 +1336,13 @@ impl<W: Write> App<W> {
         match target.kind {
             TargetKind::Link { href } => self.follow(&href, target.el, new_tab),
             TargetKind::Details { path } => {
-                let options = self.layout_options();
+                let options = self.layout_options(!self.tab().saved_copy);
                 let tab = self.tab_mut();
                 if let Some(document) = &mut tab.document
                     && toggle_details(&mut document.blocks, &path)
                 {
-                    tab.layout = layout(document, &options);
+                    let new = layout(document, &options);
+                    tab.set_layout(new);
                     tab.refresh_find();
                 }
                 // Keep the page in step: some load their content when opened.
@@ -1170,6 +1489,10 @@ impl<W: Write> App<W> {
                 Err(_) => self.complain("Usage: :keys vim or :keys standard"),
             },
             ("dump", format) => self.dump(format),
+            ("mode", mode) => match mode.parse::<ViewMode>() {
+                Ok(mode) => self.set_view(mode),
+                Err(_) => self.complain("Usage: :mode reader, :mode hybrid or :mode pixel"),
+            },
             (name, "") => match name.parse::<Action>() {
                 Ok(action) => self.run(action),
                 Err(_) => self.complain(format!("Unknown command: {name}")),
@@ -1283,6 +1606,15 @@ impl Tab {
         let title = self.document.as_ref().map(|d| d.title.trim()).filter(|t| !t.is_empty());
         let url = || self.url.as_ref().map_or("New tab".to_owned(), Url::to_string);
         SafeText::single_line(&title.map_or_else(url, str::to_owned)).into_string()
+    }
+
+    /// Pictures stay valid only while the same elements have the same size.
+    fn set_layout(&mut self, layout: Layout) {
+        let key = |l: &Layout| l.images.iter().map(|s| (s.image.el, s.columns, s.rows)).collect::<Vec<_>>();
+        if self.arriving || key(&self.layout) != key(&layout) {
+            self.pictures.clear();
+        }
+        self.layout = layout;
     }
 
     fn remember_position(&mut self) {

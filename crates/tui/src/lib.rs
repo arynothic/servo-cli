@@ -4,21 +4,26 @@ mod app;
 mod clipboard;
 mod find;
 mod fuzzy;
+mod graphics;
 mod input;
 pub mod keymap;
+mod probe;
 mod store;
 mod theme;
 mod view;
 
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use app::App;
 use crossbeam_channel::{never, select, unbounded};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
-use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{
+    self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
+};
 use crossterm::{cursor, execute};
+use graphics::{Graphics, Protocol};
 use keymap::Keymap;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -27,7 +32,74 @@ use url::Url;
 
 pub type Resolver = Arc<dyn Fn(&str) -> Result<Url, String>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Text only. Pictures are not even downloaded.
+    Reader,
+    /// Text with pictures between.
+    Hybrid,
+    /// The page as Servo paints it.
+    Pixel,
+}
+
+impl std::str::FromStr for ViewMode {
+    type Err = String;
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "reader" => Ok(Self::Reader),
+            "hybrid" => Ok(Self::Hybrid),
+            "pixel" => Ok(Self::Pixel),
+            _ => Err(format!("unknown mode {name:?} (reader, hybrid or pixel)")),
+        }
+    }
+}
+
+/// How to show pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Images {
+    #[default]
+    Auto,
+    Off,
+    Use(Protocol),
+}
+
+impl std::str::FromStr for Images {
+    type Err = String;
+    fn from_str(name: &str) -> Result<Self, String> {
+        let all = [Protocol::Kitty, Protocol::Sixel, Protocol::Iterm2, Protocol::HalfBlocks];
+        match name {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Off),
+            _ => all.into_iter().find(|p| p.name() == name).map(Self::Use).ok_or_else(|| {
+                format!("unknown image protocol {name:?} (auto, kitty, sixel, iterm2, halfblocks or off)")
+            }),
+        }
+    }
+}
+
+/// Settle what the user asked for with what the terminal has.
+fn choose_view(
+    mode: Option<ViewMode>,
+    images: Images,
+    found: Option<Protocol>,
+    color: bool,
+) -> (ViewMode, Option<Protocol>) {
+    let protocol = match images {
+        Images::Off => None,
+        Images::Use(protocol) => Some(protocol),
+        // Half blocks need color to mean anything.
+        Images::Auto => found.or(color.then_some(Protocol::HalfBlocks)),
+    };
+    // Half blocks are too coarse to be worth showing unasked.
+    let good = protocol.is_some_and(|p| p != Protocol::HalfBlocks) && color || matches!(images, Images::Use(_));
+    let view = mode.unwrap_or(if good { ViewMode::Hybrid } else { ViewMode::Reader });
+    (if protocol.is_some() { view } else { ViewMode::Reader }, protocol)
+}
+
 pub struct Settings {
+    /// `None` shows pictures if the terminal does so well.
+    pub mode: Option<ViewMode>,
+    pub images: Images,
     pub engine: engine::Options,
     pub start: Option<Url>,
     /// Turns typed text into an address.
@@ -104,7 +176,7 @@ impl Drop for QuietStderr {
     }
 }
 
-pub fn run(settings: Settings, keymap: Keymap) -> Result<(), String> {
+pub fn run(mut settings: Settings, keymap: Keymap) -> Result<(), String> {
     #[cfg(unix)]
     let _stderr = {
         let dir = settings.engine.cache_dir.clone();
@@ -123,15 +195,23 @@ pub fn run(settings: Settings, keymap: Keymap) -> Result<(), String> {
         default_hook(info);
     }));
     let screen = Screen::enter(settings.mouse).map_err(|e| format!("terminal: {e}"))?;
-    let result = event_loop(settings, keymap).map_err(|e| format!("terminal: {e}"));
+    let mut graphics = probe::detect(settings.images != Images::Off);
+    let (view, protocol) = choose_view(settings.mode, settings.images, graphics.protocol, settings.theme.color);
+    graphics.protocol = protocol;
+    let scale = graphics.scale();
+    settings.engine.load_images = view != ViewMode::Reader;
+    settings.engine.scale = scale;
+    let (width, height) = settings.engine.viewport;
+    settings.engine.viewport = (width * scale as u32, height * scale as u32);
+    let result = event_loop(settings, keymap, graphics, view).map_err(|e| format!("terminal: {e}"));
     drop(screen);
     result
 }
 
-fn event_loop(settings: Settings, keymap: Keymap) -> io::Result<()> {
+fn event_loop(settings: Settings, keymap: Keymap, graphics: Graphics, view: ViewMode) -> io::Result<()> {
     let mut mouse = settings.mouse;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::new(settings, keymap, terminal::size()?, io::stdout());
+    let mut app = App::new(settings, keymap, graphics, view, terminal::size()?, io::stdout());
 
     let (sender, input) = unbounded();
     std::thread::spawn(move || {
@@ -143,13 +223,18 @@ fn event_loop(settings: Settings, keymap: Keymap) -> io::Result<()> {
     });
 
     while !app.quit {
+        app.prepare();
         if app.dirty {
             app.dirty = false;
-            terminal.draw(|frame| {
+            execute!(app.out, BeginSynchronizedUpdate)?;
+            terminal.try_draw(|frame| {
                 if let Some(position) = view::draw(&mut app, frame.buffer_mut()) {
                     frame.set_cursor_position(position);
                 }
+                app.painter.before_text(&mut app.out)
             })?;
+            app.painter.after_text(&mut app.out)?;
+            execute!(app.out, EndSynchronizedUpdate)?;
         }
         if app.mouse != mouse {
             mouse = app.mouse;
@@ -176,7 +261,29 @@ fn event_loop(settings: Settings, keymap: Keymap) -> io::Result<()> {
                 break;
             }
         }
+        // Only the newest frame matters, so take all that are waiting.
+        while let Some(event) = app.events().and_then(|e| e.try_recv().ok()) {
+            app.engine_event(event);
+        }
         app.tick();
     }
-    app.out.flush()
+    app.painter.clean_up(&mut app.out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_need_a_good_protocol_or_a_request() {
+        use {Images::*, Protocol::*, ViewMode::*};
+        assert_eq!(choose_view(None, Auto, Some(Sixel), true), (Hybrid, Some(Sixel)));
+        assert_eq!(choose_view(None, Auto, None, true), (Reader, Some(HalfBlocks)));
+        assert_eq!(choose_view(None, Auto, None, false), (Reader, None));
+        assert_eq!(choose_view(None, Auto, Some(Sixel), false), (Reader, Some(Sixel)));
+        assert_eq!(choose_view(None, Use(HalfBlocks), None, true), (Hybrid, Some(HalfBlocks)));
+        assert_eq!(choose_view(Some(Pixel), Auto, None, true), (Pixel, Some(HalfBlocks)));
+        assert_eq!(choose_view(Some(Pixel), Off, Some(Kitty), true), (Reader, None));
+        assert_eq!(choose_view(Some(Reader), Auto, Some(Kitty), true), (Reader, Some(Kitty)));
+    }
 }

@@ -28,6 +28,10 @@ pub struct Config {
     /// Longest line of text, in columns.
     pub max_width: Option<u16>,
     pub mouse: Option<bool>,
+    /// `reader`, `hybrid` or `pixel`.
+    pub mode: Option<String>,
+    /// Image protocol, as for `--images`.
+    pub images: Option<String>,
     pub ascii: bool,
 }
 

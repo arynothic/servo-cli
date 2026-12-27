@@ -34,8 +34,17 @@ fn app(width: u16, height: u16, preset: Preset) -> App<Vec<u8>> {
         raw: false,
         max_width: 100,
         data_dir: None,
+        mode: None,
+        images: crate::Images::Off,
     };
-    let mut app = App::new(settings, Keymap::new(preset, []).unwrap(), (width, height), Vec::new());
+    let graphics = Graphics {
+        protocol: Some(Protocol::HalfBlocks),
+        cell: (8, 16),
+        truecolor: true,
+        multiplexer: clipboard::Multiplexer::None,
+    };
+    let mut app =
+        App::new(settings, Keymap::new(preset, []).unwrap(), graphics, ViewMode::Reader, (width, height), Vec::new());
     let item = r#"{"blocks":[{"type":"paragraph","content":[{"type":"text","text":"item"}]}]}"#;
     let page = PAGE.replace("LIST", &[item; 40].join(","));
     app.tab_mut().arriving = true;
@@ -289,4 +298,39 @@ fn labels_are_unique_and_prefix_free() {
         assert_eq!(unique.len(), count);
         assert!(labels.iter().all(|l| l.len() == labels[0].len()));
     }
+}
+
+#[test]
+fn views_need_pictures_and_a_live_page() {
+    let mut app = app(60, 20, Preset::Vim);
+    // This tab never reached the engine.
+    press(&mut app, "p");
+    assert_eq!(app.view, ViewMode::Reader);
+    assert!(app.toast.as_ref().unwrap().error);
+    app.painter.graphics.protocol = None;
+    press(&mut app, ":");
+    write(&mut app, "mode hybrid");
+    press(&mut app, "enter");
+    assert_eq!(app.view, ViewMode::Reader);
+}
+
+#[test]
+fn pictures_are_drawn_where_they_belong() {
+    let mut app = app(60, 20, Preset::Vim);
+    (app.view, app.images_loaded) = (ViewMode::Hybrid, true);
+    let json = r#"{"url":"https://a.test/guide","blocks":[
+        {"type":"image","alt":"Diagram","width":80,"height":64,"el":7},
+        {"type":"paragraph","content":[{"type":"text","text":"after"}]}]}"#;
+    let document = Box::new(Document::from_json(json).unwrap());
+    app.engine_event(Event::Document { tab: 0, document, settled: true });
+    let slot = app.tab().layout.images[0].clone();
+    assert_eq!((slot.line, slot.columns, slot.rows), (0, 10, 4));
+    let answer = |picture| Event::Element { tab: 0, el: 7, picture };
+    app.engine_event(answer(None));
+    assert!(screen(&mut app).starts_with("  [image: Diagram]\n"));
+    let red = [255, 0, 0, 255].repeat(80 * 64);
+    app.engine_event(answer(Some(Picture { width: 80, height: 64, rgba: red })));
+    let text = screen(&mut app);
+    assert!(text.starts_with(&"  ▀▀▀▀▀▀▀▀▀▀\n".repeat(4)), "{text}");
+    assert_eq!(text.lines().nth(5).unwrap().trim(), "after");
 }

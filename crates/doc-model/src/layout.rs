@@ -294,7 +294,9 @@ impl Flow<'_> {
             return;
         }
         let blank = self.prefixes.iter().map(|p| p.rest.text.as_str()).collect::<String>();
-        if self.out.lines.last().is_some_and(|l| l.text().trim_end() != blank.trim_end()) {
+        // The rows of a picture are blank but are not a gap.
+        let picture = self.out.images.last().is_some_and(|i| i.line + i.rows == self.out.lines.len());
+        if picture || self.out.lines.last().is_some_and(|l| l.text().trim_end() != blank.trim_end()) {
             self.emit(Line::default());
         }
     }

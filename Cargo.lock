@@ -1298,6 +1298,7 @@ dependencies = [
  "crossbeam-channel",
  "dpi",
  "euclid",
+ "gleam",
  "log",
  "rustls",
  "serde",

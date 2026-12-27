@@ -21,6 +21,14 @@ const BUILT_IN_ALIASES: &[(&str, &str)] = &[
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     aliases: BTreeMap<String, String>,
+    /// `vim` or `standard`.
+    pub keymap: Option<String>,
+    /// Changes to the preset: key to action name.
+    pub keys: BTreeMap<String, String>,
+    /// Longest line of text, in columns.
+    pub max_width: Option<u16>,
+    pub mouse: Option<bool>,
+    pub ascii: bool,
 }
 
 impl Config {

@@ -4,14 +4,16 @@ mod config;
 mod dump;
 mod target;
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use config::Config;
 use engine::{Extraction, Options, WaitFor};
+use tui::keymap::{Keymap, Preset};
 use url::Url;
 
 /// Read documentation in the terminal, rendered by the Servo browser engine.
@@ -19,9 +21,9 @@ use url::Url;
 #[command(name = "sdoc", version)]
 struct Args {
     /// URL, host, file, directory, alias such as rs:Vec, or - for HTML on stdin
-    target: String,
+    target: Option<String>,
 
-    /// Print the page and exit
+    /// Print the page and exit. Implied when output is not a terminal
     #[arg(long)]
     dump: bool,
 
@@ -64,6 +66,14 @@ struct Args {
     /// Draw boxes and markers with ASCII characters only
     #[arg(long)]
     ascii: bool,
+
+    /// Use bold and underline instead of color
+    #[arg(long)]
+    no_color: bool,
+
+    /// Key bindings: vim or standard
+    #[arg(long, value_name = "PRESET")]
+    keys: Option<Preset>,
 }
 
 /// HTML from stdin, kept in a file while Servo reads it.
@@ -97,15 +107,13 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+fn env_flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
 fn run(args: Args) -> Result<(), String> {
     let config = Config::load()?;
-    let (_page, url) = match args.target.as_str() {
-        "-" => {
-            let (page, url) = StdinPage::read()?;
-            (Some(page), url)
-        },
-        input => (None, target::resolve(input, &config)?),
-    };
+    let ascii = args.ascii || config.ascii;
     let options = Options {
         cache_dir: config::cache_dir(),
         storage_dir: config::data_dir().map(|d| d.join("storage")),
@@ -114,23 +122,58 @@ fn run(args: Args) -> Result<(), String> {
         wasm: args.wasm,
         ..Default::default()
     };
-    let wait = match args.wait_for.as_str() {
-        "load" => WaitFor::Load,
-        "idle" => WaitFor::Idle,
-        selector => WaitFor::Selector(selector.to_owned()),
+    let (_page, url) = match args.target.as_deref() {
+        Some("-") => {
+            let (page, url) = StdinPage::read()?;
+            (Some(page), Some(url))
+        },
+        Some(input) => (None, Some(target::resolve(input, &config)?)),
+        None => (None, None),
     };
-    let width =
-        args.width.or_else(|| crossterm::terminal::size().ok().map(|(w, _)| w.into()).filter(|w| *w > 0)).unwrap_or(80);
-    let request = dump::Request {
-        url,
-        format: args.format,
-        wait,
-        extraction: Extraction { selector: args.selector, raw: args.raw },
-        timeout: Duration::from_secs(args.timeout),
-        width,
-        ascii: args.ascii,
+
+    // A dumb terminal cannot move its cursor, so it gets the text.
+    let dumb = std::env::var_os("TERM").is_none_or(|t| t == "dumb");
+    let interactive = std::io::stdout().is_terminal() && !(dumb && cfg!(unix));
+    if args.dump || args.selector.is_some() || !interactive {
+        let url = url.ok_or("say what to print, for example: sdoc docs.rs/serde")?;
+        let wait = match args.wait_for.as_str() {
+            "load" => WaitFor::Load,
+            "idle" => WaitFor::Idle,
+            selector => WaitFor::Selector(selector.to_owned()),
+        };
+        let terminal_width = || crossterm::terminal::size().ok().map(|(w, _)| w.into()).filter(|w| *w > 0);
+        let width = args.width.or_else(|| terminal_width().filter(|_| interactive || dumb)).unwrap_or(80);
+        let request = dump::Request {
+            url,
+            format: args.format,
+            wait,
+            extraction: Extraction { selector: args.selector, raw: args.raw },
+            timeout: Duration::from_secs(args.timeout),
+            width,
+            ascii,
+        };
+        return dump::run(request, options);
+    }
+
+    let preset = match (args.keys, &config.keymap) {
+        (Some(preset), _) => preset,
+        (None, Some(name)) => name.parse()?,
+        (None, None) => Preset::default(),
     };
-    dump::run(request, options)
+    let overrides = config.keys.iter().map(|(key, action)| (key.as_str(), action.as_str()));
+    let keymap = Keymap::new(preset, overrides).map_err(|e| format!("config.toml, [keys]: {e}"))?;
+    let settings = tui::Settings {
+        engine: Options { early_documents: true, ..options },
+        start: url,
+        theme: tui::Theme { color: !(args.no_color || env_flag("NO_COLOR")), light: false },
+        ascii,
+        mouse: config.mouse.unwrap_or(true),
+        raw: args.raw,
+        max_width: config.max_width.unwrap_or(100),
+        data_dir: config::data_dir(),
+        resolve: Arc::new(move |text| target::resolve(text, &config)),
+    };
+    tui::run(settings, keymap)
 }
 
 fn main() -> ExitCode {
